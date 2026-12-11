@@ -116,7 +116,8 @@ function segX(a,b,c,d){const o=(p,q,r)=>(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
 /* ---------- rules (Tower War style) ----------
    The number on a tower is its level = its garrison.
    A tower with no line adds its production to its own level.
-   A tower with lines sends its production out instead, shared between its lines: its level does not drop.
+   A tower with lines stops growing; each line sends troops at a fixed rate whatever the tower's level,
+   so strength comes from having many lines. The level does not drop.
    1 line below level 10, 2 lines from 10, 3 lines from 20. Max level 63 (fort 120).
    Arriving enemy troops lower the level; below zero the tower changes hands.
    At max level, troops reaching a tower that has lines march on through it.
@@ -124,7 +125,10 @@ function segX(a,b,c,d){const o=(p,q,r)=>(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
 const SLOTS=n=>n>=20?3:n>=10?2:1, STAGE=n=>n>=20?3:n>=10?2:1;
 const KIND={b:{max:63,mul:1,r:1},f:{max:63,mul:.5,r:1.05},s:{max:63,mul:0,r:.95},F:{max:120,mul:1.9,r:1.55}};
 const RAD=[0,42,48,54], USPD=210, GROW=2000;
-const prod=t=>t.o?(3+.08*t.n)*KIND[t.k].mul*(t.o===1||!G||G.demo?1:G.gm):0;
+const hand=t=>(t.o===1||!G||G.demo?1:G.gm);
+const LRATE=2.6; // troops per second on every line, whatever the level
+const prod=t=>t.o?(1.6+.04*t.n)*KIND[t.k].mul*hand(t):0; // growth of a tower with no line
+const lrate=t=>LRATE*KIND[t.k].mul*hand(t);
 // a sniper picks out a bit more than one troop in two (more as it levels up), up to a fire-rate limit
 const range=t=>Math.min(290,160+t.n*2.2), reload=t=>Math.max(.22,.55-t.n*.005), kill=t=>Math.min(.7,.53+t.n*.0025);
 
@@ -173,7 +177,7 @@ function genLevel(k,sd=k){
       if(k>=22){const v={x:440,y:560,w:120,h:55};if(T.every(t=>!segRect(t[0],t[1],t[0],t[1],v,90)))K.push([v.x,v.y,v.w,v.h,30])}
       for(let i=0,g=0;i<2&&g<60;g++){const x=150+r()*300,y=600+r()*600;if(ok(x,y,90)){M.push([x,y],[BW-x,y]);i++}}
     }
-    const lv={t:T,w:W,k:K,m:M,g:Gd,gm:(.72+.38*d)*(ne===3?.8:ne===2?.9:1),ai:{think:3.2-2.2*d,noise:14*(1-d)+2,aggro:ne>1?1+6*d:3+6*d,look:.4+.6*d}};
+    const lv={t:T,w:W,k:K,m:M,g:Gd,gm:(.7+.25*d)*(ne===3?.85:ne===2?.92:1),ai:{think:3.2-2.2*d,noise:14*(1-d)+2,aggro:ne>1?1+6*d:3+6*d,look:.4+.6*d}};
     if(T.length>=6&&T.some(t=>t[4]!=='s'&&t[2]===0)&&connected(lv))return lv}
   return HAND[0]}
 function connected(lv){const tw=lv.t.map(t=>({x:t[0],y:t[1],s:t[4]==='s'})),w=lv.w.map(a=>({x:a[0],y:a[1],w:a[2],h:a[3]}));
@@ -193,7 +197,7 @@ function load(idx,demo){
      W:(L.w||[]).map(a=>({x:a[0],y:a[1],w:a[2],h:a[3]})),
      K:(L.k||[]).map((a,i)=>({id:100+i,bar:1,x:a[0],y:a[1],w:a[2],h:a[3],hp:a[4],max:a[4],cxp:a[0]+a[2]/2,cyp:a[1]+a[3]/2})),
      M:(L.m||[]).map(a=>({x:a[0],y:a[1]})),Gd:(L.g||[]).map(a=>({x:a[0],y:a[1]})),
-     gm:L.gm||(.72+.38*idx/(NL-1)),L:[],U:[],F:[],ai:{},hint:demo?null:L.h,linked:0,cut:0};
+     gm:L.gm||(.7+.25*idx/(NL-1)),L:[],U:[],F:[],ai:{},hint:demo?null:L.h,linked:0,cut:0};
   for(const b of G.K){b.x0=b.x;b.y0=b.y}
   const P=Object.assign({think:3,noise:10,aggro:2,look:.5,min:3,acts:1+Math.floor(3*idx/(NL-1))},L.ai);P.think*=.6;
   for(let o=2;o<=4;o++)if(G.T.some(t=>t.o===o))G.ai[o]={P,tm:1+Math.random()*P.think};
@@ -232,8 +236,9 @@ function step(dt){
   G.t+=dt;
   for(const t of G.T){
     const K=KIND[t.k];
-    if(t.o&&K.mul){t.acc+=prod(t)*dt;
-      while(t.acc>=1){t.acc-=1;const l=route(t);if(l)spawn(t,l,t.o);else if(t.n<K.max)t.n=Math.min(K.max,t.n+(t.k==='f'?2:1))}}
+    if(t.o&&K.mul){const ls=G.L.filter(l=>l.a===t&&l.g>=1);
+      if(ls.length){const r=lrate(t);for(const l of ls){l.acc=(l.acc||0)+r*dt;while(l.acc>=1){l.acc-=1;spawn(t,l,t.o)}}}
+      else{t.acc+=prod(t)*dt;while(t.acc>=1){t.acc-=1;if(t.n<K.max)t.n=Math.min(K.max,t.n+(t.k==='f'?2:1))}}}
     if(t.k==='s'&&(t.o||t.n>0)){t.cd-=dt;const rg=range(t),pk=kill(t);let best=null,bd=rg;
       for(const u of G.U){if(u.o===t.o||u.hp<=0)continue;const d=Math.hypot(u.x-t.x,u.y-t.y);if(d>rg)continue;
         u.sn=u.sn||{};if(u.sn[t.id]===undefined)u.sn[t.id]=Math.random()<pk;
@@ -282,17 +287,16 @@ function think(o,P){
   // a tower under heavy fire stops sending and keeps its production at home
   for(const T of mine){const th=incH(T,o);if(th>T.n*.8+2&&T.n<25)for(const l of outs(T))if(l.b.o!==o||l.b.n>T.n)cutLink(l)}
   // reinforcement lines that are no longer needed
-  for(const l of [...G.L])if(l.o===o&&!l.b.bar&&l.b.o===o&&incH(l.b,o)<l.b.n*.3&&l.b.n>15)cutLink(l);
+  for(const l of [...G.L])if(l.o===o&&!l.b.bar&&l.b.o===o&&outN(l.b)===0&&incH(l.b,o)<l.b.n*.3&&l.b.n>15)cutLink(l);
   // hopeless attacks
-  for(const l of [...G.L])if(l.o===o&&!l.b.bar&&l.b.o&&l.b.o!==o&&l.b.n>45&&incF(l.b,o)<3&&Math.random()<.3)cutLink(l);
   mine.sort(()=>Math.random()-.5);let acts=0;
   for(const T of mine){
     if(T.k==='s'||outN(T)>=SLOTS(T.n))continue;
-    const idle=T.n>=KIND[T.k].max-2;
+    const idle=T.n>=KIND[T.k].max-2||T.n>=12;
     if(T.n<P.min&&!idle&&outN(T)===0)continue;
     let best=null,bs=idle?-999:0;
     for(const U of G.T){if(U===T||hasL(T,U)||blocked(T,U))continue;const d=D(T,U);let s;
-      const rate=prod(T)/(outN(T)+1)*(T.k==='f'?2:1);
+      const rate=lrate(T)*(T.k==='f'?2:1);
       if(U.o===o){const th=incH(U,o)-U.n-incF(U,o);if(th>0)s=45+th-d/60;else if(idle&&U.k!=='s'&&outN(U)>0&&!hasL(U,T))s=18-d/80;else continue}
       else{const grow=U.o&&outN(U)===0?prod(U)*(U.k==='f'?2:1):0;
         const need=U.n+grow*(d/USPD)*P.look-incF(U,o)*.7;
@@ -506,8 +510,8 @@ const up=()=>{if(drag&&drag.kind==='link'&&drag.b){const a=drag.a,b=drag.b;
 cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',()=>drag=null);
 
 /* ---------- UI ---------- */
-const HINTS={drag:['Drag from your blue tower to another tower. Lines are free: your tower sends the troops it produces.','Glisse de ta tour bleue vers une autre tour. Les lignes sont gratuites : ta tour y envoie les troupes qu\'elle produit.'],
-  grow:['A tower with no line grows. At 10 it can hold 2 lines, at 20 it holds 3. Bigger towers produce faster.','Une tour sans ligne grandit. À 10 elle tient 2 lignes, à 20 elle en tient 3. Plus elle est grosse, plus elle produit vite.'],
+const HINTS={drag:['Drag from your blue tower to another tower. Lines are free, and every line sends troops at the same steady rate.','Glisse de ta tour bleue vers une autre tour. Les lignes sont gratuites, et chaque ligne envoie des troupes au même rythme.'],
+  grow:['A tower with no line grows. At 10 it can hold 2 lines, at 20 it holds 3. Every line sends the same flow: more lines, more troops.','Une tour sans ligne grandit. À 10 elle tient 2 lignes, à 20 elle en tient 3. Chaque ligne envoie le même débit : plus de lignes, plus de troupes.'],
   cut:['Swipe across one of your lines to cut it: the tower keeps its troops and grows again.','Trace un trait à travers une ligne pour la couper : la tour garde ses troupes et regrossit.'],
   tank:['Factories build tanks. Slower to make, but each one counts double. Rocks block lines.','Les usines fabriquent des tanks : plus lents à produire, mais chacun compte double. Les rochers bloquent les lignes.'],
   sniper:['A sniper picks off a bit more than one troop in two inside its circle. One line is enough to take it. Then feed it to widen its range.','Un sniper abat un peu plus d\'une troupe sur deux dans son cercle. Une seule ligne suffit pour le prendre. Renforce-le ensuite pour élargir sa portée.'],
@@ -580,6 +584,7 @@ resize();load(Math.floor(Math.random()*NL),1);texts();requestAnimationFrame(loop
 document.fonts&&document.fonts.ready.then(()=>{bgDirty=true});
 
 /* test hooks */
+window.__why=()=>JSON.stringify(G.T.filter(t=>t.o===1&&!outs(t).length).map(T=>[T.id,G.T.filter(U=>U!==T).map(U=>U.id+(blocked(T,U)?'x':'')+(hasL(T,U)?'L':'')+':'+U.o+(outN(U)?'*':'')).join(' ')]));
 window.__dump=()=>JSON.stringify({T:G.T.map(t=>[t.id,t.o,Math.round(t.n),t.k,outs(t).map(l=>l.b.id)]),U:G.U.length});
 window.__lf={probe(){load(4,0);mode='sim';const P=G.T[0],Sn=G.T[5];makeLink(P,Sn);const log=[];let sent=0,arr=0;const sh={};
   for(let i=0;i<30*150&&Sn.o!==1;i++){step(1/30);if(i%150==0)log.push(Math.round(G.t)+'s P'+Math.round(P.n)+' S'+Sn.n.toFixed(1)+' U'+G.U.length+' own'+G.T.map(t=>t.o).join(''))}log.push('owner '+Sn.o+' t'+Math.round(G.t));return log.join(' | ')},levels:LEVELS,end,sim(idx,maxT=400,P={think:1.2,noise:4,aggro:3,look:.8}){const sv=save.sound;save.sound=0;load(idx,0);mode='sim';G.ai[1]={P:Object.assign({min:0},P),tm:.5};
