@@ -220,6 +220,12 @@ function capture(t,o,left){
   if(!G.demo){if(o===1)snd(660,.18,'square',.05,1.6);else if(was===1)snd(300,.25,'sawtooth',.05,.5)}}
 function spawn(from,l,o){const p=pos(l.b),tank=from.k==='f';
   G.U.push({a:from,b:l.b,ax:from.x,ay:from.y,bx:p.x,by:p.y,len:l.len,o,t:0,tank,hp:tank?2:1,j:(Math.random()-.5)*14,ph:Math.random()*6,x:from.x,y:from.y})}
+function meets(u,v){if(u.a===v.b&&u.b===v.a)return true;
+  const rx=u.bx-u.ax,ry=u.by-u.ay,sx=v.bx-v.ax,sy=v.by-v.ay,den=rx*sy-ry*sx;if(Math.abs(den)<1e-6)return false;
+  const qx=v.ax-u.ax,qy=v.ay-u.ay,t=(qx*sy-qy*sx)/den,w=(qx*ry-qy*rx)/den;if(t<0||t>1||w<0||w>1)return false;
+  const ix=u.ax+rx*t,iy=u.ay+ry*t;
+  for(const [x,y] of [[u.ax,u.ay],[u.bx,u.by],[v.ax,v.ay],[v.bx,v.by]])if(Math.hypot(ix-x,iy-y)<75)return false;
+  return Math.hypot(u.x-ix,u.y-iy)<24&&Math.hypot(v.x-ix,v.y-iy)<24}
 function route(t,o){const ls=G.L.filter(l=>l.a===t&&l.g>=1);if(!ls.length)return null;return ls[(t.rr++)%ls.length]}
 
 function step(dt){
@@ -245,12 +251,12 @@ function step(dt){
       if(b.o===u.o){const K=KIND[b.k];if(b.n>=K.max-.5&&b.k!=='s'){const l=route(b);if(l){u.hp=pw;u.a=b;u.b=l.b;const p=pos(l.b);u.ax=b.x;u.ay=b.y;u.bx=p.x;u.by=p.y;u.len=l.len;u.t=0;continue}}
         b.n=Math.min(K.max,b.n+pw)}
       else{b.n-=pw;if(b.n<0)capture(b,u.o,-b.n);else b.pop=Math.max(b.pop,.25)}}}
-  // troops of different colours fight where they meet
+  // troops of different colours fight only on the same line (head-on) or where two lines cross, never just because they pass close by
   const cell=new Map(),C=40;
   for(const u of G.U){if(u.hp<=0)continue;const k=((u.x/C)|0)*1000+((u.y/C)|0);let a=cell.get(k);if(!a)cell.set(k,a=[]);a.push(u)}
   for(const u of G.U){if(u.hp<=0)continue;const gx=(u.x/C)|0,gy=(u.y/C)|0;
     for(let i=-1;i<=1&&u.hp>0;i++)for(let j=-1;j<=1&&u.hp>0;j++){const a=cell.get((gx+i)*1000+gy+j);if(!a)continue;
-      for(const v of a){if(v.hp<=0||v.o===u.o)continue;if(Math.abs(v.x-u.x)<18&&Math.abs(v.y-u.y)<18){const m=Math.min(u.hp,v.hp);u.hp-=m;v.hp-=m;
+      for(const v of a){if(v.hp<=0||v.o===u.o)continue;if(Math.abs(v.x-u.x)<18&&Math.abs(v.y-u.y)<18&&meets(u,v)){const m=Math.min(u.hp,v.hp);u.hp-=m;v.hp-=m;
         const x=(u.x+v.x)/2,y=(u.y+v.y)/2;if(Math.random()<.5)fx(x,y,'#fff',1,90);if(u.hp<=0)break}}}}
   // mines and gold
   for(const m of G.M){if(m.boom)continue;for(const u of G.U)if(u.hp>0&&Math.abs(u.x-m.x)<24&&Math.abs(u.y-m.y)<24){m.boom=1;
