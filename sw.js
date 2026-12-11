@@ -1,5 +1,5 @@
 // Linkfort! : page toujours fraîche si en ligne, jeu jouable hors ligne
-const V='linkfort-2aa8cd1bc4',PRE=["./", "index.html", "manifest.webmanifest", "fonts/lilita-one.woff2", "fonts/nunito.woff2", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "icons/apple-touch-icon.png", "icons/favicon-64.png"];
+const V='linkfort-a7de9a4dcb',PRE=["./", "index.html", "manifest.webmanifest", "fonts/lilita-one.woff2", "fonts/nunito.woff2", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "icons/apple-touch-icon.png", "icons/favicon-64.png"];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(PRE)).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x.startsWith('linkfort-')&&x!==V).map(x=>caches.delete(x)))).then(()=>self.clients.claim()))});
 self.addEventListener('fetch',e=>{const r=e.request;if(r.method!=='GET'||new URL(r.url).origin!==location.origin)return;

@@ -68,6 +68,7 @@ button{font:inherit;cursor:pointer;border:0;color:inherit}
   <button class="ib" id="lang">EN · FR</button>
   <div class="logo">Linkfort!<small data-t="tag"></small></div>
   <div class="col">
+    <button class="btn o hide" id="bResume"></button>
     <button class="btn g" id="bPlay"></button>
     <button class="btn w" id="bLevels" data-t="levels"></button>
   </div>
@@ -508,16 +509,18 @@ const HINTS={drag:['Drag from your blue tower to another tower. Lines are free: 
   fort:['The fort is huge and produces fast. Two enemies who also hate each other: let them fight.','Le fort est énorme et produit vite. Deux ennemis qui se détestent aussi entre eux : laisse-les se battre.']};
 function show(id,on){$(id).classList.toggle('hide',!on)}
 function texts(){document.querySelectorAll('[data-t]').forEach(el=>el.textContent=LG(...TXT[el.dataset.t]));
+  const rn=getRun();$('#bResume').classList.toggle('hide',!rn);if(rn)$('#bResume').textContent=LG('Resume · level ','Reprendre · niveau ')+(rn.idx+1);
   const nx=nextLevel();$('#bPlay').textContent=nx>0?LG('Play · level ','Jouer · niveau ')+(nx+1):LG('Play','Jouer');
   $('#bSound').textContent=save.sound?'♪':'✕';$('#lang').innerHTML=save.lang==='fr'?'<span style="opacity:.4">EN</span>&nbsp;·&nbsp;FR':'EN&nbsp;·&nbsp;<span style="opacity:.4">FR</span>';
   if(G&&mode==='play'){$('#lvlname').textContent=LG('Level ','Niveau ')+(G.idx+1);setHint()}}
 const nextLevel=()=>{for(let i=0;i<NL;i++)if(!save.done[i])return i;return NL-1};
 function setHint(){const h=G.hint&&HINTS[G.hint];$('#hint').textContent=h?LG(...h):'';show('#hint',!!h&&!G.over)}
-function start(idx){load(idx,0);mode='play';speed=1;$('#bSpeed').textContent='×1';show('#menu',0);show('#levels',0);show('#modal',0);show('#hud',1);show('#barw',1);texts()}
+function start(idx,run){load(idx,0);if(run)restore(run);mode='play';speed=1;$('#bSpeed').textContent='×1';show('#menu',0);show('#levels',0);show('#modal',0);show('#hud',1);show('#barw',1);texts()}
 function toMenu(){mode='menu';show('#hud',0);show('#barw',0);show('#hint',0);show('#modal',0);show('#levels',0);show('#menu',1);load(Math.floor(Math.random()*NL),1);texts()}
 function stars(){const n=G.T.length,par=n*10;return G.t<par?3:G.t<par*1.7?2:1}
-function end(win){G.over=true;drag=null;setTimeout(()=>{if(mode!=='play')return;
-  let st=0;if(win){st=stars();save.done[G.idx]=Math.max(save.done[G.idx]||0,st);persist();snd(523,.15,'triangle',.06);setTimeout(()=>snd(784,.3,'triangle',.06),140)}
+function end(win){G.over=true;drag=null;clearRun();let st=0;if(win&&!G.demo){st=stars();save.done[G.idx]=Math.max(save.done[G.idx]||0,st);persist()}
+  setTimeout(()=>{if(mode!=='play')return;
+  if(win){snd(523,.15,'triangle',.06);setTimeout(()=>snd(784,.3,'triangle',.06),140)}
   $('#mT').textContent=win?LG('Victory!','Victoire !'):LG('Defeat','Défaite');
   $('#mS').innerHTML=win?[0,1,2].map(i=>i<st?'<b>★</b>':'★').join(''):'';
   const m=Math.floor(G.t/60),s=Math.floor(G.t%60);
@@ -530,7 +533,28 @@ function openLevels(){const gd=$('#grid');gd.innerHTML='';const nx=nextLevel();
   for(let i=0;i<NL;i++){const b=document.createElement('button'),lock=i>nx&&!save.done[i];b.className='lv'+(lock?' lock':i===nx&&!save.done[i]?' next':'');
     b.innerHTML=(i+1)+'<i>'+'★'.repeat(save.done[i]||0)+'</i>';if(!lock)b.onclick=()=>start(i);gd.appendChild(b)}
   show('#modal',0);show('#menu',0);show('#levels',1);if(mode==='play'||mode==='pause'){mode='menu';show('#hud',0);show('#barw',0);show('#hint',0);load(Math.floor(Math.random()*NL),1)}}
-$('#bPlay').onclick=()=>{snd(440,.05);start(nextLevel())};
+$('#bPlay').onclick=()=>{snd(440,.05);clearRun();start(nextLevel())};
+$('#bResume').onclick=()=>{const r=getRun();if(r)start(r.idx,r);else texts()};
+/* ---------- saving the battle in progress ---------- */
+const RK='linkfort-run';
+function getRun(){try{const r=JSON.parse(localStorage.getItem(RK)||'null');return r&&LEVELS[r.idx]?r:null}catch(e){return null}}
+function clearRun(){try{localStorage.removeItem(RK)}catch(e){}}
+const ref=x=>x.bar?'k'+G.K.indexOf(x):x.id;
+const deref=v=>typeof v==='string'?G.K[+v.slice(1)]:G.T[v];
+function saveRun(){if(!G||G.demo||G.over||(mode!=='play'&&mode!=='pause'))return;
+  const r={idx:G.idx,t:G.t,linked:G.linked,cut:G.cut,T:G.T.map(t=>[t.o,t.n,t.acc,t.rr,t.cd]),K:G.K.map(k=>k.hp),M:G.M.map(m=>[m.x,m.y]),Gd:G.Gd.map(g=>[g.x,g.y]),
+    L:G.L.map(l=>[ref(l.a),ref(l.b),l.g]),U:G.U.map(u=>[ref(u.a),ref(u.b),u.o,u.t,u.tank?1:0,u.hp,u.j,u.ax,u.ay,u.bx,u.by,u.len]),A:Object.fromEntries(Object.entries(G.ai).map(([o,a])=>[o,a.tm]))};
+  try{localStorage.setItem(RK,JSON.stringify(r))}catch(e){}}
+function restore(r){G.t=r.t;G.linked=r.linked;G.cut=r.cut;
+  r.T.forEach((a,i)=>{const t=G.T[i];if(!t)return;[t.o,t.n,t.acc,t.rr,t.cd]=a;t.st=STAGE(t.n)});
+  r.K.forEach((h,i)=>{if(G.K[i])G.K[i].hp=h});G.M=r.M.map(a=>({x:a[0],y:a[1]}));G.Gd=r.Gd.map(a=>({x:a[0],y:a[1]}));
+  G.L=r.L.map(a=>{const A=deref(a[0]),B=deref(a[1]);if(!A||!B)return null;const p=pos(B);return{a:A,b:B,o:A.o,g:a[2],len:Math.hypot(p.x-A.x,p.y-A.y)}}).filter(Boolean);
+  G.U=r.U.map(a=>{const A=deref(a[0]),B=deref(a[1]);if(!A||!B)return null;return{a:A,b:B,o:a[2],t:a[3],tank:!!a[4],hp:a[5],j:a[6],ax:a[7],ay:a[8],bx:a[9],by:a[10],len:a[11],x:a[7],y:a[8],ph:Math.random()*6}}).filter(Boolean);
+  for(const o in r.A)if(G.ai[o])G.ai[o].tm=r.A[o]}
+setInterval(saveRun,2000);
+addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){saveRun();if(mode==='play')$('#bPause').click()}});
+addEventListener('pagehide',saveRun);
+try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
 $('#bLevels').onclick=openLevels;$('#bLvBack').onclick=toMenu;
 $('#lang').onclick=()=>{save.lang=save.lang==='fr'?'en':'fr';persist();texts()};
 $('#bSound').onclick=()=>{save.sound=save.sound?0:1;persist();texts();snd(440,.05)};
