@@ -1,7 +1,7 @@
 {
  "name": "Linkfort!",
  "short_name": "Linkfort!",
- "description": "Link your towers, march your troops, take the whole island. A tower conquest game. Free to play, zero ads.",
+ "description": "Conquer 90 levels and a daily island. Link your towers, send your troops and take the island. Free to play, zero ads.",
  "lang": "en",
  "id": "./",
  "start_url": "./",
@@ -12,8 +12,8 @@
   "standalone"
  ],
  "orientation": "portrait",
- "background_color": "#3fa9d6",
- "theme_color": "#3fa9d6",
+ "background_color": "#acecf6",
+ "theme_color": "#acecf6",
  "categories": [
   "games"
  ],
