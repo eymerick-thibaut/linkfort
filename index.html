@@ -1014,12 +1014,66 @@ function step(dt){
 }
 
 /* ---------- AI ---------- */
+// A mine competes for the same action and outgoing slot as a military order.
+// Estimate loads that can still be dispatched, not the number on the pile:
+// that number includes gold already claimed by miners on their way out.
+function miningOrder(t,support,threat){
+  if(!G.Gd.length||t.k==='s'||threat>t.n*.6||t.n+support>=KIND[t.k].max-1)return null;
+  const lines=outs(t);
+  if(lines.some(l=>l.b.gold))return null;
+  const rate=lrate(t),A=basePoint(t),spare=SLOTS(t.n)-lines.length;
+  const underFire=G.L.some(l=>l.b===t&&l.o!==t.o);
+  if(underFire&&(t.n<12||spare===1))return null;
+  let choice=null;
+  for(const g of G.Gd){
+    if(g.hp<=0||blocked(t,g))continue;
+    const B=basePoint(g),d=D(A,B),open=d/GROW,first=open+1/rate+2*d/USPD;
+    // Do not volunteer couriers as mine sweepers, or run both ways through
+    // hostile rifle fire. This also covers armed, unclaimed sniper towers.
+    if(first>6.4||G.M.some(m=>segPt(A,B,m)<35)||
+       G.T.some(s=>s.k==='s'&&s.o!==t.o&&(s.n||s.o)&&segPt(A,B,s)<range(s)+7))continue;
+    let stock=g.hp;
+    for(const u of G.U)if(u.hp>0&&u.b===g)stock-=2;
+    if(stock<=0)continue;
+    const others=G.L.filter(l=>l.b===g);
+    if(others.some(l=>l.o===t.o))continue;
+    // Compare dispatch times for the few remaining loads. No reservation is
+    // created here: actual spawns still go through the normal goldSlot check.
+    let trips=0;
+    for(let i=1;i<=Math.ceil(stock/2);i++){
+      const when=open+i/rate;
+      let rivals=0;
+      for(const l of others){
+        const wait=(1-l.g)*l.len/GROW;
+        rivals+=Math.floor((l.acc||0)+Math.max(0,when-wait)*lrate(l.a));
+      }
+      if(2*(rivals+i-1)>=stock)break;
+      trips++;
+    }
+    const gain=Math.min(2*trips,KIND[t.k].max-t.n-support);
+    if(gain<2)continue;
+    // A tower otherwise growing at home gives that up until its last miner
+    // reaches the pile. A tower already attacking forgoes no production.
+    const cost=lines.length?0:prod(t)*(t.k==='f'?2:1)*(trips/rate+d/USPD);
+    if(gain<=cost)continue;
+    const unlock=SLOTS(t.n+support+gain)>SLOTS(t.n+support);
+    const exposed=G.L.some(l=>l.o!==t.o&&segX(A,B,basePoint(l.a),basePoint(l.b)));
+    const score=24+gain*1.65-cost*1.25-first*1.65+(unlock?4:0)
+      -(underFire?8:0)-(exposed?6:0)-(others.length?2:0);
+    if(!choice||score>choice.score)choice={site:g,score};
+  }
+  return choice;
+}
+
+
 function think(o,P){
   const inc=new Map();for(const u of G.U){if(u.b.gold)continue;let m=inc.get(u.b);if(!m)inc.set(u.b,m={});m[u.o]=(m[u.o]||0)+(u.cargo||u.hp)}
   const incF=(t,o)=>(inc.get(t)||{})[o]||0, incH=(t,o)=>{const m=inc.get(t)||{};let s=0;for(const k in m)if(+k!==o)s+=m[k];return s};
   const mine=G.T.filter(t=>t.o===o);
   // a tower under heavy fire stops sending and keeps its production at home
   for(const T of mine){const th=incH(T,o);if(th>T.n*.8+2&&T.n<25)for(const l of outs(T))if(l.b.o!==o||l.b.n>T.n)cutLink(l)}
+  // A full tower cannot benefit from a delivery. Reuse its slot for combat.
+  for(const l of [...G.L])if(l.o===o&&l.b.gold&&l.a.n+incF(l.a,o)>=KIND[l.a.k].max)cutLink(l);
   // reinforcement lines that are no longer needed
   for(const l of [...G.L])if(l.o===o&&!l.b.bar&&l.b.o===o&&outN(l.b)===0&&incH(l.b,o)<l.b.n*.3&&l.b.n>15)cutLink(l);
   // hopeless attacks
@@ -1040,6 +1094,8 @@ function think(o,P){
         const eta=need/Math.max(.2,rate-grow*.8);if(eta<0&&need>2)continue;
         s=40-Math.max(0,eta)*.55-d/45+(U.o===0?4:0)+(U.o===1?P.aggro:0)+(U.k==='F'?6:0)+(U.k==='s'&&U.o!==o?-6:0)+(random()-.5)*P.noise}
       if(s>bs){bs=s;best=U}}
+    const offer=miningOrder(T,incF(T,o),incH(T,o));
+    if(offer&&offer.score>bs)best=offer.site;
     if(!best&&idle)for(const B of G.K)if(B.hp>0&&!hasL(T,B)&&!blocked(T,B)){best=B;break}
     if(best){makeLink(T,best);if(++acts>=(P.acts||99))return}}
 }
@@ -1605,6 +1661,164 @@ function marchKnight(c,img,x,y,dir,phase,size){
   c.drawImage(parts.coat,-34.5,-77,69,97);
   c.restore()
 }
+// Orthographic toy tank. A single right-facing picture cannot travel up a
+// road without tipping sideways. Project the tread, hull and barrel together.
+// Bake poses lazily for the current roads only. The cache is bounded on mobile.
+const armourCache=new Map(),treadCache=new Map();
+const armourPaint=['#81869a','#1369ff','#fd3039','#a341f6','#ff8414'];
+const tilt=.645,up=Math.sqrt(1-tilt*tilt),TAU=Math.PI*2;
+function tankTile(cache,key,limit,paint){
+  let image=cache.get(key);
+  if(!image){
+    image=document.createElement('canvas');image.width=200;image.height=200;
+    const c=image.getContext('2d');c.scale(2,2);c.translate(50,65);
+    paint(c);
+    if(cache.size>=limit)cache.delete(cache.keys().next().value);
+    cache.set(key,image);
+  }
+  return image;
+}
+function tankProjection(c,angle){
+  const co=Math.cos(angle),si=Math.sin(angle);
+  const point=(x,y,z)=>[x*co-y*si,tilt*(x*si+y*co)-up*z];
+  const loop=(n,f)=>Array.from({length:n},(_,i)=>f(i*TAU/n,i));
+  function color(rgb,k){
+    const val=parseInt(rgb.slice(1),16);
+    return 'rgb('+[16,8,0].map(shift=>{
+      const v=val>>shift&255;
+      return Math.round(k>1?v+(255-v)*(k-1):v*k)
+    }).join(',')+')';
+  }
+  function face(p,fill,edge=0){
+    c.beginPath();c.moveTo(...p[0]);
+    for(let i=1;i<p.length;i++)c.lineTo(...p[i]);
+    c.closePath();c.fillStyle=fill;c.fill();
+    if(edge){c.lineJoin='round';c.lineWidth=edge;c.strokeStyle=fill;c.stroke()}
+  }
+  function connect(a,b,base,light){
+    for(let i=0;i<a.length;i++){
+      const j=(i+1)%a.length,P=a[i],Q=a[j],R=b[i];
+      if((Q[0]-P[0])*(R[1]-P[1])-(Q[1]-P[1])*(R[0]-P[0])<.001)continue;
+      face([P,Q,b[j],R],color(base,light(i)),.54)
+    }
+  }
+  function hull(rgb,layers,top){
+    let prev;
+    for(const [x,y,z,r,shade] of layers){
+      const ring=loop(16,(_,i)=>{
+        const a=(Math.floor(i/4)+i%4/3)*Math.PI/2;
+        return point((i<4||i>=12?1:-1)*(x-r)+r*Math.cos(a),(i<8?1:-1)*(y-r)+r*Math.sin(a),z);
+      });
+      if(prev)connect(prev,ring,rgb,i=>shade+.176*Math.cos((i+1)*Math.PI/8+angle+.32));
+      prev=ring
+    }
+    face(prev,color(rgb,top),.4)
+  }
+  function barrel(){
+    const round=(x,r)=>loop(16,a=>point(x+Math.max(0,x-19)*.21,r*Math.cos(a),34+r*Math.sin(a)));
+    let last;
+    for(const [x,r,col,k] of [[11,6.6],[18,6.5,'#273149',.94],[19,5.5,'#475171',.93],[31,5.2,'#303a58',1],[31,7.2,'#101932',1],[39,7.2,paint,.94],[40.6,6.2,paint,1.19]]){
+      const ring=round(x,r);
+      if(last)connect(last,ring,col,i=>k+.2*Math.sin((i+.5)*TAU/16));
+      last=ring
+    }
+    if(si>0){
+      face(last,color(paint,1.04),.35);
+      face(round(40.9,4.55),'#1d2241');
+      face(round(41,3.55),'#080f28')
+    }
+  }
+  let paint;
+  function armour(o){
+    paint=armourPaint[o];
+    hull('#30344e',[[23,15,9,5],[25,17,14,5,.79]],.95);
+    hull('#fffbf6',[[23.5,17,13,5],[25,18.3,14,5,.68],[25,18.3,19,5,.95],[23.6,17.4,20,5,1.02]],1);
+    if(si<0)barrel();
+    hull(paint,[[22.5,16.3,19.5,6],[24.1,17.9,21.5,7,.6],[22.7,16.9,26.5,7,.84],[19.4,14.6,39.4,6,.94],[18.1,13.4,41,5,1.13]],1.08);
+    if(Math.abs(co)>.27){
+      const side=co>0?1:-1;
+      face(loop(8,(a,i)=>point(-2+Math.sin(a)*(i%2?3.15:6.5),side*(16.1+Math.cos(a)*(i%2?.54:1.04)),30-Math.cos(a)*(i%2?3.15:7))),'#fffdf9',.44)
+    }
+    hull(paint,[[10.5,8,41.1,3],[10.5,8,44,3,.78],[9,6.6,45.4,3,1.15]],1.23);
+    if(si>=0)barrel();
+  }
+  function chassis(frame){
+    // Positive travel turns the wheels forward. The lower run moves backwards
+    // relative to the chassis so its pads stay planted against the ground.
+    const rad=8.5,span=40,perimeter=2*span+TAU*rad,step=perimeter/10;
+    const advance=frame*step/6;
+    function belt(s,y,r=rad){
+      s=(s+perimeter)%perimeter;
+      if(s<span)return point(-20+s,y,rad+r);
+      s-=span;
+      if(s<Math.PI*rad)return point(20+r*Math.sin(s/rad),y,rad+r*Math.cos(s/rad));
+      s-=Math.PI*rad;
+      if(s<span)return point(20-s,y,rad-r);
+      const a=(s-span)/rad;
+      return point(-20-r*Math.sin(a),y,rad-r*Math.cos(a))
+    }
+    const sign=co>=0?1:-1;
+    for(const side of [-sign,sign]){
+      const near=side*16+sign*5.7,far=near-sign*11.4;
+      const shape=y=>loop(32,(_,i)=>belt(i*perimeter/32,y));
+      const A=shape(far),B=shape(near);
+      const visible=(p,q,r)=>sign*((q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]))>0;
+      face(A,'#17192e');
+      for(let i=0;i<32;i++){
+        const j=(i+1)%32;
+        if(!visible(A[i],A[j],B[i]))continue;
+        face([A[i],A[j],B[j],B[i]],'#282b40',.48);
+      }
+      for(let i=0;i<10;i++){
+        const s=i*step+advance;
+        const P=belt(s-3,far,rad+.7),Q=belt(s+3,far,rad+.7);
+        const R=belt(s-3,near,rad+.7);
+        if(!visible(P,Q,R))continue;
+        face([P,Q,belt(s+3,near,rad+.7),R],'#696e89',.52);
+      }
+      face(B,'#1c2036',.4);
+      if(Math.abs(co)>.075){
+        for(const x of [-18,0,18]){
+          const circle=(r,k=0)=>loop(16,a=>point(x+r*Math.sin(a),near+sign*k,rad+r*Math.cos(a)));
+          face(circle(7.7),'#45475f');
+          face(circle(5.9,.45),'#f4ecdf');
+          const a=advance/rad;
+          for(let j=0;j<4;j++){
+            const start=a+j*Math.PI*.5;
+            face([point(x,near+sign*.6,rad),...loop(4,(_,i)=>point(x+5.9*Math.sin(start+i*.215),near+sign*.6,rad+5.9*Math.cos(start+i*.215)))],'#666c87');
+          }
+          face(circle(2,.8),'#424963');
+        }
+      }
+      if(side===-sign)hull('#242639',[[19,13,4,3],[21,13,14,3,.9]],1);
+    }
+  }
+  return {armour,chassis};
+}
+function driveTank(c,u,dx,dy,count){
+  // Invert the ground projection before calculating yaw. The barrel then
+  // projects exactly onto the road, including vertical and diagonal links.
+  const heading=Math.atan2(dy/tilt,dx),key=heading.toFixed(6);
+  const ax=Math.cos(heading),ay=Math.sin(heading),length=Math.hypot(ax,ay*tilt);
+  const scale=count===2?.77:1;
+  const travel=u.t*u.len/(length*scale);
+  const phase=calm?0:Math.floor(travel*60/(80+TAU*8.5))%6;
+  const hull=tankTile(armourCache,u.o+'/'+key,56,g=>tankProjection(g,heading).armour(u.o));
+  const tread=tankTile(treadCache,key+'/'+phase,96,g=>tankProjection(g,heading).chassis(phase));
+  const offsetX=14*ax-10*ay,offsetY=(14*ay+10*ax)*tilt;
+  for(let i=0;i<count;i++){
+    const side=count===1?0:(i?1:-1)*(offsetY<0?-1:1);
+    c.save();c.translate(u.x+side*offsetX,u.y+side*offsetY);c.scale(scale,scale);
+    c.save();c.scale(1,tilt);c.rotate(heading);
+    shade(c,-2,2,34,25,'#14223e61');c.restore();
+    c.drawImage(tread,-50,-65,100,100);
+    const suspension=calm?0:.65*Math.sin(travel*.24+side*2);
+    c.drawImage(hull,-50,-65+suspension,100,100);
+    c.restore()
+  }
+}
+
+
 function march(u,now){
   const c=cx,img=toys[u.tank?7:6]?.[u.o],dx=u.dx??(u.bx-u.ax),dy=u.dy??(u.by-u.ay);
   const dir=dx<0?-1:1;
@@ -1614,15 +1828,7 @@ function march(u,now){
   const x=u.x,y=u.y+5;
   const size=count>1?.485:.59;
   if(u.tank){
-    const r=dy/Math.max(1e-6,Math.hypot(dx,dy));
-    for(let j=count-1;j>=0;j--){
-      const px=x+(count===2?(j?-11:11)*dir:0),py=y-j*10;
-      const w=count===2?54:64,h=w*.93;
-      shade(c,px-4,py-5,w*.54,10,'#1522386b');
-      c.save();c.translate(px,py-4);c.scale(dir,1);
-      c.rotate(r*.175+(calm?0:Math.sin(phase*1.75)*.022));
-      c.drawImage(img,-w/2,-h+5,w,h);c.restore();
-    }
+    driveTank(c,u,dx,dy,count);
   }else{
     for(let j=count-1;j>=0;j--){
       const px=x+dir*(count===2?(j?-13:13):count===3?(j>0?j===2?-18:18:0):0);
