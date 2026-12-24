@@ -39,6 +39,7 @@ button:is(.btn,.ib,.lv):not(:disabled):active{transform:translateY(2px) scale(.9
 #hapticDone{position:absolute;top:15px;right:14px;width:38px;height:38px;font-size:26px}
 #hapticPanel p{font-size:15px;margin-bottom:16px}
 #hapticPanel .btn+.btn{margin-top:12px}
+#hapticMode{font-size:17px}
 #lang{right:max(12px,env(safe-area-inset-right));display:flex;align-items:center;gap:4px;padding:0 10px;width:auto}
 #bSound svg{width:21px;height:21px;fill:currentColor}
 .logo{grid-row:1;align-self:end;text-align:center;font:400 min(19vw,9.3dvh,128px)/.98 var(--display);letter-spacing:-.03em;white-space:nowrap;transform:rotate(-4deg);margin-bottom:1.4dvh}
@@ -251,6 +252,7 @@ body.adjusting #menu>*:not(.logo),body.adjusting #hud>*{pointer-events:none}
   <button id="hapticDone" class="ib">×</button>
   <p id="hapticStatus" role="status"></p>
   <button id="hapticTest" class="btn g"></button>
+  <button id="hapticMode" class="btn" hidden></button>
   <button id="hapticOff" class="btn"></button>
 </dialog>
 <section id="lightPanel" hidden aria-labelledby="lightTitle">
@@ -631,20 +633,52 @@ let AC=null;
 function snd(f,d=.08,type='sine',v=.08,sl=0){if(!save.sound)return;try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();const t=AC.currentTime,o=AC.createOscillator(),g=AC.createGain();o.type=type;o.frequency.setValueAtTime(f,t);if(sl)o.frequency.exponentialRampToValueAtTime(f*sl,t+d);g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g);g.connect(AC.destination);o.start(t);o.stop(t+d+.02)}catch(e){}}
 
 /* Haptic feedback is independent of audio. One swipe may cut several lines. */
-const pulses={link:45,cut:65,capture:[65,55,45],win:[65,60,65,65,120],preview:[180,130,180]};
-let lastPulse=-Infinity,vibrationRefused=false;
+const pulses={begin:26,link:55,cut:65,capture:[65,55,45],win:[65,60,65,65,120],preview:[180,130,180]};
+const effects={begin:'tick',link:'align',cut:'edge',capture:'success',win:'success',preview:'tick'};
+const canVibrate=typeof navigator.vibrate==='function',canTouch=typeof navigator.playHaptics==='function';
+let lastPulse=-Infinity,lastKind='',pulseId=0,vibrationRefused=false,touchFailed=false;
+const useTouch=()=>canTouch&&(!canVibrate||(!save.classicHaptics&&!touchFailed));
+function playTouch(effect){
+  try{navigator.playHaptics(effect,1)}
+  catch(error){
+    // Older implementations expose only hint, tick, align and edge.
+    if(effect!=='success')throw error;
+    navigator.playHaptics('edge',1);
+  }
+}
 function haptic(type){
-  if(!save.haptics||typeof navigator.vibrate!=='function'||document.hidden)return false;
+  if(!save.haptics||(!canTouch&&!canVibrate)||document.hidden)return false;
   if(type!=='preview'&&(mode!=='play'||!G||G.demo))return;
-  const now=performance.now();
-  if(type!=='win'&&type!=='preview'&&now-lastPulse<75)return;
-  // An accepted request is not proof the phone actually vibrated.
-  try{vibrationRefused=navigator.vibrate(pulses[type])===false}catch{vibrationRefused=true}
-  if(!vibrationRefused)lastPulse=now;
+  const now=performance.now(),age=now-lastPulse,finish=type==='link'||type==='cut';
+  if(age<75&&(type==='capture'||(finish&&lastKind!=='begin'&&lastKind!=='capture')))return;
+  // A second vibrate() cancels the first. Space fast gestures without delaying the order.
+  const delay=finish&&lastKind==='begin'?Math.max(0,Math.ceil(75-age)):0;
+  const id=++pulseId,battle=G;
+  const current=()=>id===pulseId&&save.haptics&&!document.hidden&&G===battle&&
+    (type==='preview'?mode==='menu':mode==='play'&&!G.demo&&(!G.over||type==='win'));
+  function send(){
+    if(!current())return;
+    vibrationRefused=false;
+    // Web Haptics uses Android touch feedback; classic web vibration follows the ringer.
+    if(useTouch()){
+      try{
+        playTouch(effects[type]);
+        if(type==='preview')setTimeout(()=>{
+          if(!current())return;
+          try{playTouch(effects.link)}catch{vibrationRefused=true;vibrationSettings(true)}
+        },240);
+        return;
+      }catch{touchFailed=true}
+    }
+    // Neither API can tell us whether the user physically felt the effect.
+    try{vibrationRefused=!canVibrate||navigator.vibrate(pulses[type])===false}catch{vibrationRefused=true}
+  }
+  lastKind=type;lastPulse=now+delay;
+  if(delay)setTimeout(send,delay);else send();
   return !vibrationRefused;
 }
 function vibrationSettings(tested=false){
-  const hb=$('#bHaptic'),available=typeof navigator.vibrate==='function';
+  const hb=$('#bHaptic'),available=canTouch||canVibrate;
   const on=available&&save.haptics&&!vibrationRefused;
   hb.hidden=!available&&!navigator.maxTouchPoints;
   hb.dataset.on=String(on);
@@ -654,14 +688,18 @@ function vibrationSettings(tested=false){
   $('#hapticDone').setAttribute('aria-label',LG('Close','Fermer'));
   $('#hapticTest').hidden=!available;
   $('#hapticTest').textContent=save.haptics?LG('Test','Tester'):LG('Enable and test','Activer et tester');
+  $('#hapticMode').hidden=!save.haptics||!canTouch||!canVibrate;
+  $('#hapticMode').textContent=useTouch()?LG('Use classic vibration','Passer aux vibrations classiques'):LG('Use touch feedback','Passer au retour tactile');
   $('#hapticOff').hidden=!available||!save.haptics;
   $('#hapticOff').textContent=LG('Turn off','Désactiver');
   $('#hapticStatus').textContent=
     !available?LG('Vibration is unavailable in this browser.','Ce navigateur ne prend pas en charge les vibrations.'):
     !save.haptics?LG('Vibration is off.','Les vibrations sont désactivées.'):
     vibrationRefused?LG('The browser blocked vibration. Try again.','Le navigateur a refusé la vibration. Réessaie.'):
+    useTouch()?(tested?LG('Touch test sent. Felt nothing? Check touch feedback in your phone settings.','Test tactile envoyé. Si tu ne sens rien, vérifie les vibrations tactiles du téléphone.'):
+      LG('Touch feedback. Try both taps with your phone on silent.','Retour tactile. Essaie les deux impulsions en mode Muet.')):
     tested?LG('Two pulses requested. Felt nothing? Switch your phone to vibrate mode.','Test envoyé. Si tu ne sens pas les deux vibrations, passe ton téléphone en mode Vibreur.'):
-    LG('Vibration is on. The test sends two pulses.','Les vibrations sont activées. Le test envoie deux impulsions.');
+    LG('Classic vibration. On Android, use vibrate mode for both pulses.','Vibrations classiques. Sur Android, passe en mode Vibreur pour sentir les deux impulsions.');
 }
 /* ---------- view ---------- */
 // The light only affects scenery and materials. Labels remain readable at either end.
@@ -1130,6 +1168,7 @@ cv.addEventListener('pointerdown',e=>{
   drag=selected||a?{...base,kind:'link',a:selected||a,b:selected?pick(p):null,second:!!selected}
     :{...base,kind:'cut',pts:[p]};
   if(drag.b===drag.a)drag.b=null;
+  if(!selected&&a&&a.k!=='s')haptic('begin');
 });
 function motion(e){
   if(!drag||drag.id!==e.pointerId)return;
@@ -1375,8 +1414,14 @@ $('#hapticTest').onclick=()=>{
   haptic('preview');
   vibrationSettings(true);
 };
+$('#hapticMode').onclick=()=>{
+  save.classicHaptics=useTouch();touchFailed=false;persist();
+  ++pulseId;
+  try{navigator.vibrate?.(0)}catch{}
+  vibrationRefused=false;vibrationSettings();
+};
 $('#hapticOff').onclick=()=>{
-  save.haptics=false;persist();
+  ++pulseId;save.haptics=false;persist();
   try{navigator.vibrate?.(0)}catch{}
   vibrationSettings();
   $('#hapticTest').focus({preventScroll:true});
