@@ -32,7 +32,13 @@ button:is(.btn,.ib,.lv):not(:disabled):active{transform:translateY(2px) scale(.9
 #bLight{left:calc(max(12px,env(safe-area-inset-left)) + 50px);width:42px}
 #bHaptic{left:calc(max(12px,env(safe-area-inset-left)) + 100px);width:42px}
 #bHaptic svg{width:24px;height:24px}
-#bHaptic[aria-pressed=true] .off,#bHaptic[aria-pressed=false] .waves{display:none}
+#bHaptic[data-on=true] .off,#bHaptic[data-on=false] .waves{display:none}
+#hapticPanel{position:fixed;inset:0;margin:auto;padding:18px}
+#hapticPanel::backdrop{background:#13356370}
+#hapticPanel h2{font-size:30px;margin:6px 36px 14px}
+#hapticDone{position:absolute;top:15px;right:14px;width:38px;height:38px;font-size:26px}
+#hapticPanel p{font-size:15px;margin-bottom:16px}
+#hapticPanel .btn+.btn{margin-top:12px}
 #lang{right:max(12px,env(safe-area-inset-right));display:flex;align-items:center;gap:4px;padding:0 10px;width:auto}
 #bSound svg{width:21px;height:21px;fill:currentColor}
 .logo{grid-row:1;align-self:end;text-align:center;font:400 min(19vw,9.3dvh,128px)/.98 var(--display);letter-spacing:-.03em;white-space:nowrap;transform:rotate(-4deg);margin-bottom:1.4dvh}
@@ -209,7 +215,7 @@ body.adjusting #menu>*:not(.logo),body.adjusting #hud>*{pointer-events:none}
 <div id="menu" class="ov">
   <canvas id="scene" aria-hidden="true"></canvas>
   <button class="ib" id="bLight" aria-controls="lightPanel" aria-label="Brightness"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.3"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.5 1.5m11.2 11.2 1.5 1.5M4.9 19.1l1.5-1.5M17.6 6.4l1.5-1.5"/></svg></button>
-  <button class="ib" id="bHaptic" aria-label="Vibration" hidden>
+  <button class="ib" id="bHaptic" aria-label="Vibration" aria-haspopup="dialog" aria-controls="hapticPanel" hidden>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <rect x="7.5" y="4" width="9" height="16" rx="2.4"/><path d="M11 17h2"/>
       <path class="waves" d="M4.6 7.5q-2.7 4.5 0 9M19.4 7.5q2.7 4.5 0 9M1.5 10q-.9 2 0 4M22.5 10q.9 2 0 4"/>
@@ -240,6 +246,13 @@ body.adjusting #menu>*:not(.logo),body.adjusting #hud>*{pointer-events:none}
   <div class="card"><h2 id="mT"></h2><div class="stars" id="mS"></div><p id="mP"></p><div id="score" role="status"></div><button id="lightPause" hidden aria-controls="lightPanel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.3"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.5 1.5m11.2 11.2 1.5 1.5M4.9 19.1l1.5-1.5M17.6 6.4l1.5-1.5"/></svg><span data-t="light"></span></button><div class="col" id="mB" style="margin:auto"></div></div>
 </div>
 
+<dialog id="hapticPanel" class="card" aria-labelledby="hapticTitle">
+  <h2 id="hapticTitle"></h2>
+  <button id="hapticDone" class="ib">×</button>
+  <p id="hapticStatus" role="status"></p>
+  <button id="hapticTest" class="btn g"></button>
+  <button id="hapticOff" class="btn"></button>
+</dialog>
 <section id="lightPanel" hidden aria-labelledby="lightTitle">
   <div class="controls"><label id="lightTitle" data-t="light" for="lightRange"></label><output id="lightValue" for="lightRange"></output><button id="lightDone" data-t="done"></button></div>
   <input id="lightRange" type="range" min="0" max="100" step="1" value="68">
@@ -618,14 +631,37 @@ let AC=null;
 function snd(f,d=.08,type='sine',v=.08,sl=0){if(!save.sound)return;try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();const t=AC.currentTime,o=AC.createOscillator(),g=AC.createGain();o.type=type;o.frequency.setValueAtTime(f,t);if(sl)o.frequency.exponentialRampToValueAtTime(f*sl,t+d);g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g);g.connect(AC.destination);o.start(t);o.stop(t+d+.02)}catch(e){}}
 
 /* Haptic feedback is independent of audio. One swipe may cut several lines. */
-const pulses={link:14,cut:22,capture:[23,42,13],win:[24,55,26,60,54],preview:22};
-let lastPulse=-Infinity;
+const pulses={link:45,cut:65,capture:[65,55,45],win:[65,60,65,65,120],preview:[180,130,180]};
+let lastPulse=-Infinity,vibrationRefused=false;
 function haptic(type){
-  if(!save.haptics||typeof navigator.vibrate!=='function'||document.hidden)return;
+  if(!save.haptics||typeof navigator.vibrate!=='function'||document.hidden)return false;
   if(type!=='preview'&&(mode!=='play'||!G||G.demo))return;
   const now=performance.now();
   if(type!=='win'&&type!=='preview'&&now-lastPulse<75)return;
-  try{if(navigator.vibrate(pulses[type])!==false)lastPulse=now}catch{}
+  // An accepted request is not proof the phone actually vibrated.
+  try{vibrationRefused=navigator.vibrate(pulses[type])===false}catch{vibrationRefused=true}
+  if(!vibrationRefused)lastPulse=now;
+  return !vibrationRefused;
+}
+function vibrationSettings(tested=false){
+  const hb=$('#bHaptic'),available=typeof navigator.vibrate==='function';
+  const on=available&&save.haptics&&!vibrationRefused;
+  hb.hidden=!available&&!navigator.maxTouchPoints;
+  hb.dataset.on=String(on);
+  hb.title=LG('Vibration','Vibrations');
+  hb.setAttribute('aria-label',hb.title);
+  $('#hapticTitle').textContent=hb.title;
+  $('#hapticDone').setAttribute('aria-label',LG('Close','Fermer'));
+  $('#hapticTest').hidden=!available;
+  $('#hapticTest').textContent=save.haptics?LG('Test','Tester'):LG('Enable and test','Activer et tester');
+  $('#hapticOff').hidden=!available||!save.haptics;
+  $('#hapticOff').textContent=LG('Turn off','Désactiver');
+  $('#hapticStatus').textContent=
+    !available?LG('Vibration is unavailable in this browser.','Ce navigateur ne prend pas en charge les vibrations.'):
+    !save.haptics?LG('Vibration is off.','Les vibrations sont désactivées.'):
+    vibrationRefused?LG('The browser blocked vibration. Try again.','Le navigateur a refusé la vibration. Réessaie.'):
+    tested?LG('Two pulses requested. Felt nothing? Switch your phone to vibrate mode.','Test envoyé. Si tu ne sens pas les deux vibrations, passe ton téléphone en mode Vibreur.'):
+    LG('Vibration is on. The test sends two pulses.','Les vibrations sont activées. Le test envoie deux impulsions.');
 }
 /* ---------- view ---------- */
 // The light only affects scenery and materials. Labels remain readable at either end.
@@ -1180,11 +1216,7 @@ function texts(){
   $('#bLight').setAttribute('aria-label',LG(...TXT.light));
   $('#bSound').setAttribute('aria-label',LG('Sound','Son'));
   $('#bSound').setAttribute('aria-pressed',!!save.sound);
-  const hb=$('#bHaptic');
-  hb.hidden=typeof navigator.vibrate!=='function';
-  hb.setAttribute('aria-pressed',!!save.haptics);
-  hb.setAttribute('aria-label',LG('Vibration','Vibrations'));
-  hb.title=save.haptics?LG('Turn vibration off','Désactiver les vibrations'):LG('Turn vibration on','Activer les vibrations');
+  vibrationSettings();
   $('#bSpeed').setAttribute('aria-label',LG('Speed','Vitesse'));
   $('#inst').textContent=LG('Install','Installer');
   $('#ios').textContent=LG('iPhone: Share, then “Add to Home Screen”.','iPhone · Partager puis « Sur l’écran d’accueil ».');
@@ -1336,10 +1368,18 @@ try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}ca
 $('#bLevels').onclick=openLevels;$('#bLvBack').onclick=toMenu;
 $('#lang').onclick=()=>{save.lang=save.lang==='fr'?'en':'fr';persist();texts()};
 $('#bSound').onclick=()=>{save.sound=save.sound?0:1;persist();texts();snd(440,.05)};
-$('#bHaptic').onclick=()=>{
-  save.haptics=!save.haptics;persist();texts();
-  if(save.haptics)haptic('preview');
-  else try{navigator.vibrate?.(0)}catch{}
+$('#bHaptic').onclick=()=>{vibrationSettings();$('#hapticPanel').showModal()};
+$('#hapticDone').onclick=()=>$('#hapticPanel').close();
+$('#hapticTest').onclick=()=>{
+  if(!save.haptics){save.haptics=true;persist()}
+  haptic('preview');
+  vibrationSettings(true);
+};
+$('#hapticOff').onclick=()=>{
+  save.haptics=false;persist();
+  try{navigator.vibrate?.(0)}catch{}
+  vibrationSettings();
+  $('#hapticTest').focus({preventScroll:true});
 };
 $('#bSpeed').onclick=()=>{speed=speed===1?2:1;$('#bSpeed').textContent='×'+speed};
 function resume(){show('#modal',0);mode='play';last=performance.now()}
