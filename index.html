@@ -733,11 +733,23 @@ $('#lightPause').onclick=()=>openLight($('#lightPause'));
 dial.oninput=()=>setLight(Number(dial.value)/100);
 dial.onchange=()=>{save.daylight=daylight;persist()};
 $('#lightDone').onclick=finishLight;
-let DPR=1,SW=0,SH=0,S=1,OX=0,OY=0,bg=null,bgDirty=true;
+let DPR=1,SW=0,SH=0,S=1,OX=0,OY=0,terrainHeight=0,terrainWidth=0,terrainMid=0,bg=null,bgDirty=true;
+// Keep towers on land and below the gates. The same projection drives touch input.
+const terrainInsets={1:[-.057,.057],31:[.079,.005],53:[.082,.103],90:[.092,.014]};
 function resize(){DPR=Math.min(window.devicePixelRatio||1,2);SW=innerWidth;SH=innerHeight;cv.width=SW*DPR|0;cv.height=SH*DPR|0;
   const top=Math.max(68,$('#barw').getBoundingClientRect().bottom+13),
     bot=(mode==='play'||mode==='pause')&&!G.over?(reserve=Math.max(reserve,58,SH-$('#hint').getBoundingClientRect().top+9)):14;
-  S=Math.max(.04,Math.min((SW-20)/BW,(SH-top-bot)/BH));OX=(SW-BW*S)/2;OY=top+(SH-top-bot-BH*S)/2;bgDirty=true}
+  S=Math.max(.04,Math.min((SW-20)/BW,(SH-top-bot)/BH));OX=(SW-BW*S)/2;OY=top+(SH-top-bot-BH*S)/2;
+  terrainWidth=BW*S;terrainMid=OY+BH*S/2;
+  terrainHeight=Math.max(BH*S,SH-top-bot+8);
+  const inset=G?.terrain&&terrainInsets[G.idx+1];
+  if(inset){
+    const [above,below]=inset;
+    const room=Math.min(1,BH*S/terrainHeight),pad=Math.max(0,room-1+above+below)/room;
+    S*=1-pad;OX=(SW-BW*S)/2;
+    OY=terrainMid-BH*S/2+(above-below)*BH*S*.5;
+  }
+  bgDirty=true}
 addEventListener('resize',()=>{cancelGesture();reserve=0;resize()});
 setLight(daylight);
 const SOL=[],TNK=[];
@@ -808,10 +820,55 @@ function flower(c,x,y,size){
     oval(0,0,4.7,4.7,'#ffb32a')
   })
 }
-function buildBg(){
-  bg=bg||document.createElement('canvas');bg.width=cv.width;bg.height=cv.height;
-  const g=bg.getContext('2d'),seed=(G?G.idx:0)*31+7,r=rng(seed),{path,at,oval,box,line}=brush(g);
-  g.setTransform(DPR,0,0,DPR,0,0);
+// Keep only the active level and its successor. Simulations and daily islands use no art.
+const terrainCache=new Map();
+function terrainImage(idx,preload=false){
+  if(idx>=NL||(preload&&navigator.connection?.saveData))return;
+  const cached=terrainCache.get(idx),img=cached||new Image();
+  if(cached)terrainCache.delete(idx);
+  else{
+    img.decoding='async';
+    img.onload=()=>{
+      if(G?.terrain!==img)return;
+      bgDirty=true;
+      terrainImage(idx+1,true);
+    };
+    img.onerror=()=>{
+      if(terrainCache.get(idx)===img)terrainCache.delete(idx);
+      if(G?.terrain===img)bgDirty=true;
+    };
+  }
+  img.fetchPriority=preload?'low':'high';
+  terrainCache.set(idx,img);
+  if(terrainCache.size>2){
+    const [key,old]=terrainCache.entries().next().value;
+    terrainCache.delete(key);
+    if(!old.complete){old.onload=old.onerror=null;old.removeAttribute?.('src')}
+  }
+  if(!cached)img.src='terrains/'+String(idx+1).padStart(2,'0')+'.webp';
+  return img;
+}
+// Fit all four illustrated edges around the original, unchanged touch coordinates.
+const backdrop=document.createElement('canvas');
+backdrop.width=14;backdrop.height=24;
+function paintTerrain(g,img){
+  const aspect=img.naturalWidth/img.naturalHeight;
+  let w=Math.max(terrainWidth,terrainHeight*aspect);
+  if(SW-w<=20)w=SW;
+  const h=Math.min(terrainHeight,Math.max(terrainWidth*BH/BW,w/aspect)),x=(SW-w)/2,y=terrainMid-h/2;
+  // Upscale a thumbnail for the space under the HUD and on either side of a wide screen.
+  backdrop.getContext('2d').drawImage(img,0,0,backdrop.width,backdrop.height);
+  g.drawImage(backdrop,0,0,SW,SH);
+  g.fillStyle='rgba(16,35,60,.53)';g.fillRect(0,0,SW,SH);
+  g.save();
+  rr(g,x,y,w,h,x>0?Math.min(18,w*.045):0);
+  g.shadowColor='rgba(9,24,46,.55)';g.shadowBlur=14*DPR;g.shadowOffsetY=3*DPR;
+  g.fill();g.shadowColor='transparent';g.clip();
+  g.drawImage(img,x,y,w,h);
+  g.restore();
+}
+function paintIsland(g,seed,r){
+  const {path,at,oval}=brush(g);
   water(g,SW,SH,0,seed);
   g.setTransform(DPR*S,0,0,DPR*S,DPR*OX,DPR*OY);
   // A scalloped beach, with a quiet centre reserved for orders.
@@ -844,6 +901,18 @@ function buildBg(){
     at(x+15,y+3,.83,.8,.05,()=>clump(g));at(x-22,y+7,.65,.6,-.1,()=>clump(g));
     flower(g,x+3,y,1.1);flower(g,x+21,y+7,.68)
   }
+}
+function buildBg(){
+  bg=bg||document.createElement('canvas');bg.width=cv.width;bg.height=cv.height;
+  const g=bg.getContext('2d'),seed=(G?G.idx:0)*31+7,r=rng(seed),img=G?.terrain;
+  g.setTransform(DPR,0,0,DPR,0,0);
+  if(img&&!img.complete){
+    // On a slow connection keep the board playable without flashing a different map.
+    g.fillStyle='#42695c';g.fillRect(0,0,SW,SH);
+    g.fillStyle='#94d560';g.fillRect(OX,OY,BW*S,BH*S);
+  }else if(img?.naturalWidth)paintTerrain(g,img);
+  else paintIsland(g,seed,r);
+  g.setTransform(DPR*S,0,0,DPR*S,DPR*OX,DPR*OY);
   if(G)for(const w of G.W)rocks(g,w,r);
   if(daylight<.52)g.fillStyle='rgba(20,40,94,'+(.34*(.52-daylight))+')';
   else g.fillStyle='rgba(255,255,214,'+(.33*(daylight-.52))+')';
@@ -1074,6 +1143,10 @@ function drawLink(l,now){
   cx.lineDashOffset=calm?0:-now*55;cx.stroke();cx.restore();
 }
 
+function gestureStroke(color,width){
+  if(G.terrain){cx.strokeStyle='#12294780';cx.lineWidth=width+6;cx.stroke()}
+  cx.strokeStyle=color;cx.lineWidth=width;cx.stroke();
+}
 let drag=null;
 function draw(now){
   if(bgDirty||!bg)buildBg();
@@ -1101,10 +1174,10 @@ function draw(now){
     }
   }
   if(drag&&drag.kind==='link'){const a=drag.a,tg=drag.b,p=tg?pos(tg):drag.p,ok=tg&&(canLink(a,tg)||hasL(a,tg));
-    cx.lineCap='round';cx.strokeStyle=ok?'rgba(255,255,255,.9)':'rgba(255,90,90,.85)';cx.lineWidth=10;cx.setLineDash([2,18]);cx.beginPath();cx.moveTo(a.x,a.y);cx.lineTo(p.x,p.y);cx.stroke();cx.setLineDash([]);
-    if(tg&&tg!==a){const rad=tg.bar?Math.max(tg.w,tg.h)/2+10:RAD[tg.st]*KIND[tg.k].r+26;cx.strokeStyle=ok?'#fff':'#ff5a5a';cx.lineWidth=5;cx.beginPath();cx.arc(p.x,p.y,rad,0,7);cx.stroke();
+    cx.lineCap='round';cx.setLineDash([2,18]);cx.beginPath();cx.moveTo(a.x,a.y);cx.lineTo(p.x,p.y);gestureStroke(ok?'rgba(255,255,255,.9)':'rgba(255,90,90,.85)',10);cx.setLineDash([]);
+    if(tg&&tg!==a){const rad=tg.bar?Math.max(tg.w,tg.h)/2+10:RAD[tg.st]*KIND[tg.k].r+26;cx.beginPath();cx.arc(p.x,p.y,rad,0,7);gestureStroke(ok?'#fff':'#ff5a5a',5);
     }
-    cx.strokeStyle='#fff';cx.lineWidth=5;cx.beginPath();cx.arc(a.x,a.y,RAD[a.st]*KIND[a.k].r+22+Math.sin(now*8)*3,0,7);cx.stroke()}
+    cx.beginPath();cx.arc(a.x,a.y,RAD[a.st]*KIND[a.k].r+22+Math.sin(now*8)*3,0,7);gestureStroke('#fff',5)}
   const ts=[...G.T].sort((p,q)=>p.y-q.y);
   // units: soldiers bob, tanks face their road
   for(const u of G.U){if(u.tank){const ang=Math.atan2(u.by-u.ay,u.bx-u.ax);cx.save();cx.translate(u.x,u.y);cx.rotate(ang);cx.drawImage(TNK[u.o],-24,-24,48,48);cx.restore()}
@@ -1115,7 +1188,7 @@ function draw(now){
     if(f.shot){cx.strokeStyle='#fff7b0';cx.lineWidth=4;cx.beginPath();cx.moveTo(f.x,f.y);cx.lineTo(f.x2,f.y2);cx.stroke()}
     else if(f.ring){cx.strokeStyle=f.c;cx.lineWidth=6;cx.beginPath();cx.arc(f.x,f.y,f.r,0,7);cx.stroke()}else{cx.fillStyle=f.c;cx.beginPath();cx.arc(f.x,f.y,f.r,0,7);cx.fill()}}
   cx.globalAlpha=1;
-  if(drag&&drag.kind==='cut'&&drag.pts.length>1){cx.lineCap='round';cx.lineJoin='round';cx.strokeStyle='rgba(255,255,255,.85)';cx.lineWidth=9;cx.beginPath();drag.pts.forEach((p,i)=>i?cx.lineTo(p.x,p.y):cx.moveTo(p.x,p.y));cx.stroke()}
+  if(drag&&drag.kind==='cut'&&drag.pts.length>1){cx.lineCap='round';cx.lineJoin='round';cx.beginPath();drag.pts.forEach((p,i)=>i?cx.lineTo(p.x,p.y):cx.moveTo(p.x,p.y));gestureStroke('rgba(255,255,255,.85)',9)}
   if(!G.over&&G.hint&&mode==='play'&&!selected&&!drag)ghost(now);
 }
 function ghost(now){
@@ -1291,6 +1364,10 @@ $('#hint').onclick=()=>{if(mode==='play'&&!G.over&&G.ready){G.ready=false;cancel
 function start(idx,run=null,day=null){
   cancelGesture();load(idx,0,day);
   if(run)restore(run);
+  if(!day){
+    G.terrain=terrainImage(idx);
+    if(G.terrain.complete&&G.terrain.naturalWidth)terrainImage(idx+1,true);
+  }
   G.ready=!run;
   mode='play';speed=1;last=performance.now();lag=reserve=0;lastMessage=lastClock='';
   $('#bSpeed').textContent='×1';show('#menu',0);show('#levels',0);show('#modal',0);
@@ -1526,6 +1603,7 @@ function loop(ts){const dt=Math.min(.05,(ts-last)/1000);last=ts;
   if(mode==='play'&&!G.over){if(++fr%10===0)bar();statusBar()}
   draw(calm?0:ts/1000);requestAnimationFrame(loop)}
 resize();load(Math.floor(Math.random()*NL),1);texts();requestAnimationFrame(loop);
+terrainImage(getRun()?.idx??nextLevel(),true);
 document.fonts&&document.fonts.ready.then(()=>{bgDirty=true});
 
 /* test hooks */
