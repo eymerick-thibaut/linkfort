@@ -1,5 +1,5 @@
 // Le jeu et les illustrations évoluent séparément. Changer ART si un WebP change.
-const V='linkfort-1686e79aed32', ART='linkfort-terrains-v1';
+const V='linkfort-6f3b376a95c4', ART='linkfort-terrains-v1';
 const PRE=['./','index.html','transfert.html','manifest.webmanifest','fonts/lilita-one.woff2',
   'fonts/nunito.woff2','icons/icon-192.png','icons/icon-512.png','icons/maskable-512.png',
   'icons/apple-touch-icon.png','icons/favicon-64.png'];
